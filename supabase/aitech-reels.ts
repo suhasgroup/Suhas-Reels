@@ -60,6 +60,11 @@ async function createPost(input: Record<string, unknown>) {
   throw new Error('Buffer post: ' + message);
 }
 
+async function checkPost(id: string) {
+  const d = await gql('query S($input: PostInput!) { post(input: $input) { status externalLink error { message } } }', { input: { id } });
+  return d.post as { status: string; externalLink: string | null; error: { message: string } | null };
+}
+
 async function getClaim(key: string) {
   const { data } = await db.from('aitech_settings').select('value').eq('key', key).maybeSingle();
   return (data?.value ?? null) as Record<string, string> | null;
@@ -116,29 +121,38 @@ async function publish(req: Request) {
   let ok = true;
   for (const p of PLATFORMS) {
     if (done[p]) {
-      try {
-        const d = await gql('query S($input: PostInput!) { post(input: $input) { status externalLink error { message } } }', { input: { id: done[p] } });
-        results[p] = { already: done[p], ...d.post };
-      } catch (e) { results[p] = { already: done[p], check: String((e as Error).message).slice(0, 200) }; }
+      try { results[p] = { already: done[p], ...(await checkPost(done[p])) }; }
+      catch (e) { results[p] = { already: done[p], check: String((e as Error).message).slice(0, 200) }; }
       continue;
     }
     const text = String(post.text);
     const title = text.split('\n')[0].replace(/[<>]/g, '').trim();
+    // Buffer's free plan cannot publish to YouTube by itself: it reminds the owner, who taps publish
+    const manual = p === 'youtube';
     try {
       const org = (await gql('query { account { organizations { id } } }')).account.organizations[0].id;
       const channels = (await gql('query C($input: ChannelsInput!) { channels(input: $input) { id service isDisconnected } }', { input: { organizationId: org } })).channels;
       const ch = channels.find((c: { service: string; isDisconnected: boolean }) => c.service === p && !c.isDisconnected);
       if (!ch) throw new Error(p + ' is not connected in Buffer');
       const asset = await uploadVideo(urls[p], `${postId}-${p}.mp4`, org);
-      const metadata = p === 'youtube'
+      const metadata = manual
         ? { youtube: { title: title.slice(0, 90) + ' #Shorts', categoryId: '27', privacy: 'public', madeForKids: false, isAiGenerated: true } }
         : { tiktok: { title: title.slice(0, 90), isAiGenerated: true } };
-      const made = await createPost({ channelId: ch.id, text: text.slice(0, 2100), assets: [{ video: { id: asset } }], metadata, mode: 'shareNow', schedulingType: p === 'youtube' ? 'notification' : 'automatic', needsApproval: false });
-      // Buffer's free plan cannot publish to YouTube by itself: it reminds the owner, who taps publish
-      const manual = p === 'youtube';
+      const made = await createPost({ channelId: ch.id, text: text.slice(0, 2100), assets: [{ video: { id: asset } }], metadata, mode: 'shareNow', schedulingType: manual ? 'notification' : 'automatic', needsApproval: false });
+      if (manual) {
+        await sleep(4000);
+        const state = await checkPost(made.id);
+        if (state.status === 'error') {
+          const why = 'Buffer could not notify your phone: ' + (state.error?.message || 'unknown error');
+          await db.from('aitech_posts').insert({ channel: p, text, source: 'reel', status: 'failed', error: why.slice(0, 400), image_url: urls[p] });
+          await db.from('aitech_events').insert({ who: 'Social Media Manager', text: 'YouTube short is waiting: install the Buffer app on your phone and sign in.', kind: 'error' });
+          results[p] = { waiting: why };
+          continue;
+        }
+      }
       done[p] = made.id;
       await db.from('aitech_settings').update({ value: done }).eq('key', key);
-      await db.from('aitech_posts').insert({ channel: p, text, source: 'reel', status: manual ? 'skipped' : 'published', result: (manual ? 'Ready in the Buffer app, waiting for your tap: ' : 'Buffer post ') + made.id + ' (' + made.status + ')', image_url: urls[p], published_at: manual ? null : new Date().toISOString() });
+      await db.from('aitech_posts').insert({ channel: p, text, source: 'reel', status: manual ? 'skipped' : 'published', result: (manual ? 'Ready in the Buffer app, waiting for your tap: ' : 'Buffer post ') + made.id, image_url: urls[p], published_at: manual ? null : new Date().toISOString() });
       await db.from('aitech_events').insert({ who: 'Social Media Manager', text: manual ? 'YouTube short is ready in the Buffer app. Open the notification and tap publish.' : `Short video sent to ${p} through Buffer`, kind: manual ? 'info' : 'success' });
       results[p] = made;
     } catch (e) {
