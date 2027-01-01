@@ -1,0 +1,41 @@
+name: Daily short videos (TikTok + YouTube)
+
+on:
+  schedule:
+    - cron: '15 4 * * *'    # 10:15 Dhaka
+    - cron: '15 12 * * *'   # 18:15 Dhaka
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: '1 = make videos only, do not post'
+        default: '1'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: daily-reels
+
+jobs:
+  reels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core libfribidi0 libcairo2 >/dev/null
+          python3 -m pip install -q --break-system-packages pillow cairosvg
+      - name: Render and publish
+        env:
+          DRY: ${{ github.event.inputs.dry || '0' }}
+        run: bash run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reels
+          path: '*.mp4'
+          if-no-files-found: ignore
+          retention-days: 5
