@@ -2,8 +2,10 @@ name: Daily short videos (TikTok + YouTube)
 
 on:
   schedule:
-    - cron: '15 4 * * *'    # 10:15 Dhaka
-    - cron: '15 12 * * *'   # 18:15 Dhaka
+    # GitHub often starts scheduled runs late or skips them, so try several times.
+    # Each post is used only once: extra runs just stop.
+    - cron: '7,37 2-6 * * *'     # after the morning post (08:07-12:37 Dhaka)
+    - cron: '7,37 12-17 * * *'   # after the evening post (18:07-23:37 Dhaka)
   workflow_dispatch:
     inputs:
       dry:
@@ -23,11 +25,6 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Install tools
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-noto-core libfribidi0 libcairo2 >/dev/null
-          python3 -m pip install -q --break-system-packages pillow cairosvg
       - name: Render and publish
         env:
           DRY: ${{ github.event.inputs.dry || '0' }}
